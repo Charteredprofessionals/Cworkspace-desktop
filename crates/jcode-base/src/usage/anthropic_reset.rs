@@ -75,7 +75,8 @@ fn authorize(request: reqwest::RequestBuilder, access_token: &str) -> reqwest::R
 fn reset_client() -> Result<reqwest::Client> {
     // Never follow redirects with credentials or retry the claim automatically.
     // Built once and cloned (cheap Arc) instead of per call.
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()

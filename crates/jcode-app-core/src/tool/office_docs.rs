@@ -179,17 +179,16 @@ impl Tool for OfficeDocsTool {
                     .slides
                     .iter()
                     .map(|slide| {
-                        super::pptx::PptxSlide::new(
-                            slide.title.clone(),
-                            slide.bullets.clone(),
-                        )
+                        super::pptx::PptxSlide::new(slide.title.clone(), slide.bullets.clone())
                     })
                     .collect::<Vec<_>>();
                 create_parent(&path).await?;
                 let output_path = path.clone();
-                tokio::task::spawn_blocking(move || super::pptx::write_deck(&output_path, &title, &slides))
-                    .await
-                    .context("PPTX generation task panicked")??;
+                tokio::task::spawn_blocking(move || {
+                    super::pptx::write_deck(&output_path, &title, &slides)
+                })
+                .await
+                .context("PPTX generation task panicked")??;
                 notify_artifact(&ctx, path.clone(), PPTX_MIME).await?;
                 Ok(
                     ToolOutput::new(format!("Created deck {}", params.file_path))
@@ -202,17 +201,16 @@ impl Tool for OfficeDocsTool {
                     .sections
                     .iter()
                     .map(|section| {
-                        jcode_pdf::PdfSection::new(
-                            section.heading.clone(),
-                            section.body.clone(),
-                        )
+                        jcode_pdf::PdfSection::new(section.heading.clone(), section.body.clone())
                     })
                     .collect::<Vec<_>>();
                 create_parent(&path).await?;
                 let output_path = path.clone();
-                tokio::task::spawn_blocking(move || jcode_pdf::write_report(&output_path, &title, &sections))
-                    .await
-                    .context("PDF generation task panicked")??;
+                tokio::task::spawn_blocking(move || {
+                    jcode_pdf::write_report(&output_path, &title, &sections)
+                })
+                .await
+                .context("PDF generation task panicked")??;
                 notify_artifact(&ctx, path.clone(), PDF_MIME).await?;
                 Ok(
                     ToolOutput::new(format!("Created PDF report {}", params.file_path))
@@ -421,15 +419,17 @@ mod tests {
         });
         let notification_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let notification_counter = std::sync::Arc::clone(&notification_count);
-        let _artifact_registration =
-            jcode_tool_core::register_session_artifact_created_notifier(&session, move |artifact| {
+        let _artifact_registration = jcode_tool_core::register_session_artifact_created_notifier(
+            &session,
+            move |artifact| {
                 let count = std::sync::Arc::clone(&notification_counter);
                 async move {
                     assert_eq!(artifact.mime_type, PPTX_MIME);
                     count.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 }
-            });
+            },
+        );
 
         let context = context(session, temp.path().to_path_buf());
         let output = OfficeDocsTool::new()
@@ -505,16 +505,13 @@ mod tests {
         let session = format!("office-readonly-{}", std::process::id());
         let data_for_read = data.clone();
         let workspace_for_read = workspace.clone();
-        let _read_registration =
-            register_session_path_validator(&session, move |candidate| {
-                if candidate.starts_with(&data_for_read)
-                    || candidate.starts_with(&workspace_for_read)
-                {
-                    Ok(candidate.to_path_buf())
-                } else {
-                    Err("outside workspace".to_owned())
-                }
-            });
+        let _read_registration = register_session_path_validator(&session, move |candidate| {
+            if candidate.starts_with(&data_for_read) || candidate.starts_with(&workspace_for_read) {
+                Ok(candidate.to_path_buf())
+            } else {
+                Err("outside workspace".to_owned())
+            }
+        });
         let workspace_for_write = workspace.clone();
         let _write_registration =
             jcode_tool_core::register_session_write_path_validator(&session, move |candidate| {

@@ -201,7 +201,8 @@ struct ConsumeRequest<'a> {
 fn reset_client() -> Result<reqwest::Client> {
     // Do not follow redirects with credentials or retry a mutation automatically.
     // Built once and cloned (cheap Arc) instead of per call.
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()

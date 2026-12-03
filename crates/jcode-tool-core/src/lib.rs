@@ -391,9 +391,7 @@ impl ToolContext {
     /// sessions without one fall back to the shared read validator.
     pub fn verify_write_path(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let resolved = self.resolve_path_without_validation(path);
-        match verify_session_write_path(&self.session_id, &resolved)
-            .map_err(anyhow::Error::msg)?
-        {
+        match verify_session_write_path(&self.session_id, &resolved).map_err(anyhow::Error::msg)? {
             Some(verified) => Ok(verified),
             None if self.require_validator => {
                 anyhow::bail!("SECURITY_VIOLATION: no path validator registered for session")
@@ -527,7 +525,7 @@ mod tests {
         assert_ne!(first.tool_call_id, second.tool_call_id);
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(first.message_id, second.message_id);
-}
+    }
 
     #[test]
     fn ensure_intent_adds_property_and_required() {

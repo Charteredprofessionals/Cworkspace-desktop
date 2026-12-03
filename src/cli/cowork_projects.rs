@@ -78,7 +78,10 @@ pub struct MountObservation {
 pub fn observe_mount(recorded: &Path, identity: Option<MountIdentity>) -> MountObservation {
     // Require a directory: a file created at the recorded path must not
     // mask a folder that moved or disappeared.
-    if std::fs::metadata(recorded).map(|meta| meta.is_dir()).unwrap_or(false) {
+    if std::fs::metadata(recorded)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
         return MountObservation {
             health: MountHealth::Available,
             current_path: None,
@@ -125,12 +128,10 @@ pub fn observe_mount(recorded: &Path, identity: Option<MountIdentity>) -> MountO
 #[cfg(unix)]
 fn mount_identity(path: &Path) -> Option<MountIdentity> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path)
-        .ok()
-        .map(|meta| MountIdentity {
-            dev: meta.dev(),
-            ino: meta.ino(),
-        })
+    std::fs::metadata(path).ok().map(|meta| MountIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
 }
 
 #[cfg(not(unix))]
@@ -198,8 +199,7 @@ impl Project {
         for (mount, view) in self.mounts.iter().zip(views.iter_mut()) {
             let observation = observe_mount(&mount.path, mount.identity);
             if let Some(current) = &observation.current_path {
-                view["current_path"] =
-                    serde_json::Value::String(current.display().to_string());
+                view["current_path"] = serde_json::Value::String(current.display().to_string());
             }
             view["health"] = serde_json::json!(match observation.health {
                 MountHealth::Available => "available",
@@ -355,10 +355,12 @@ impl ProjectStore {
         access: MountAccess,
     ) -> Result<Project> {
         let store: Store = std::fs::read(store_path)
-            .map(|bytes| serde_json::from_slice(&bytes).unwrap_or(Store {
-                version: STORE_VERSION,
-                projects: Vec::new(),
-            }))
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).unwrap_or(Store {
+                    version: STORE_VERSION,
+                    projects: Vec::new(),
+                })
+            })
             .unwrap_or(Store {
                 version: STORE_VERSION,
                 projects: Vec::new(),
@@ -374,12 +376,11 @@ impl ProjectStore {
             .iter_mut()
             .find(|project| project.id == id)
             .ok_or_else(|| anyhow!("project not found: {id}"))?;
-        if project
-            .mounts
-            .iter()
-            .any(|mount| mount.path == canonical)
-        {
-            bail!("folder is already mounted on this project: {}", canonical.display());
+        if project.mounts.iter().any(|mount| mount.path == canonical) {
+            bail!(
+                "folder is already mounted on this project: {}",
+                canonical.display()
+            );
         }
         let identity = mount_identity(&canonical);
         project.mounts.push(ProjectMount {
@@ -398,10 +399,12 @@ impl ProjectStore {
     /// inside it once the session jail is re-registered (see cowork_rpc).
     pub fn revoke_mount_sync(store_path: &Path, id: &str, path: &Path) -> Result<Project> {
         let mut store: Store = std::fs::read(store_path)
-            .map(|bytes| serde_json::from_slice(&bytes).unwrap_or(Store {
-                version: STORE_VERSION,
-                projects: Vec::new(),
-            }))
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).unwrap_or(Store {
+                    version: STORE_VERSION,
+                    projects: Vec::new(),
+                })
+            })
             .unwrap_or(Store {
                 version: STORE_VERSION,
                 projects: Vec::new(),
@@ -515,27 +518,18 @@ mod tests {
         std::fs::create_dir(&ro).unwrap();
         std::fs::create_dir(&rw).unwrap();
 
-        let updated = ProjectStore::add_mount_sync(
-            &store.path,
-            &project.id,
-            &ro,
-            MountAccess::ReadOnly,
-        )
-        .unwrap();
-        let updated = ProjectStore::add_mount_sync(
-            &store.path,
-            &updated.id,
-            &rw,
-            MountAccess::ReadWrite,
-        )
-        .unwrap();
+        let updated =
+            ProjectStore::add_mount_sync(&store.path, &project.id, &ro, MountAccess::ReadOnly)
+                .unwrap();
+        let updated =
+            ProjectStore::add_mount_sync(&store.path, &updated.id, &rw, MountAccess::ReadWrite)
+                .unwrap();
 
         assert_eq!(updated.mounts.len(), 2);
         assert_eq!(updated.all_roots().len(), 2);
         assert_eq!(updated.writable_roots(), vec![rw.clone()]);
 
-        let after_revoke =
-            ProjectStore::revoke_mount_sync(&store.path, &updated.id, &ro).unwrap();
+        let after_revoke = ProjectStore::revoke_mount_sync(&store.path, &updated.id, &ro).unwrap();
         assert_eq!(after_revoke.mounts.len(), 1);
         assert!(after_revoke.writable_roots().contains(&rw));
 
@@ -593,13 +587,9 @@ mod tests {
         let project = store.create("Health", "", "", "").unwrap();
         let dir = temp.path().join("workspace");
         std::fs::create_dir(&dir).unwrap();
-        let updated = ProjectStore::add_mount_sync(
-            &store.path,
-            &project.id,
-            &dir,
-            MountAccess::ReadWrite,
-        )
-        .unwrap();
+        let updated =
+            ProjectStore::add_mount_sync(&store.path, &project.id, &dir, MountAccess::ReadWrite)
+                .unwrap();
 
         let mount = &updated.mounts[0];
         assert!(mount.identity.is_some(), "identity captured at mount time");
@@ -612,7 +602,10 @@ mod tests {
         // the persisted document does not.
         assert_eq!(updated.view_json()["mounts"][0]["health"], "available");
         let persisted = std::fs::read_to_string(&store.path).unwrap();
-        assert!(!persisted.contains("\"health\""), "health must not be persisted");
+        assert!(
+            !persisted.contains("\"health\""),
+            "health must not be persisted"
+        );
 
         // Renamed in place: recorded path gone, same inode re-found nearby.
         let renamed = temp.path().join("workspace-renamed");
@@ -636,13 +629,9 @@ mod tests {
         let project = store.create("Legacy", "", "", "").unwrap();
         let dir = temp.path().join("legacy");
         std::fs::create_dir(&dir).unwrap();
-        let updated = ProjectStore::add_mount_sync(
-            &store.path,
-            &project.id,
-            &dir,
-            MountAccess::ReadOnly,
-        )
-        .unwrap();
+        let updated =
+            ProjectStore::add_mount_sync(&store.path, &project.id, &dir, MountAccess::ReadOnly)
+                .unwrap();
         // Simulate a legacy store entry: no identity recorded.
         let legacy = ProjectMount {
             identity: None,

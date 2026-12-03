@@ -3,9 +3,9 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::cli::cowork_schedule::{now_unix_secs, ScheduleStore};
-use crate::cli::cowork_projects::MountAccess;
 use crate::cli::cowork_audit::AuditEventKind as Audit;
+use crate::cli::cowork_projects::MountAccess;
+use crate::cli::cowork_schedule::{ScheduleStore, now_unix_secs};
 use anyhow::{Context, Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -313,8 +313,7 @@ struct CoworkRpcInner {
     mounted_roots: Mutex<HashMap<String, Vec<PathBuf>>>,
     jail_registrations: Mutex<HashMap<String, crate::tool::SessionPathValidatorRegistration>>,
     approval_registrations: Mutex<HashMap<String, crate::tool::SessionApprovalRegistration>>,
-    tool_invoked_registrations:
-        Mutex<HashMap<String, crate::tool::SessionToolInvokedRegistration>>,
+    tool_invoked_registrations: Mutex<HashMap<String, crate::tool::SessionToolInvokedRegistration>>,
     tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     /// task_id -> jcode session_id, most recent last. Lets `task.transcript`
     /// read a task's persisted conversation even after the task completes.
@@ -437,13 +436,12 @@ impl CoworkRpc {
     /// The persistent project registry, opened on first use.
     pub fn project_store(&self) -> &crate::cli::cowork_projects::ProjectStore {
         self.inner.project_store.get_or_init(|| {
-            crate::cli::cowork_projects::ProjectStore::open_default()
-                .unwrap_or_else(|error| {
-                    tracing::warn!("project store unavailable, using in-memory fallback: {error}");
-                    crate::cli::cowork_projects::ProjectStore::open_at(
-                        std::env::temp_dir().join("jcode-cowork-projects-fallback.json"),
-                    )
-                })
+            crate::cli::cowork_projects::ProjectStore::open_default().unwrap_or_else(|error| {
+                tracing::warn!("project store unavailable, using in-memory fallback: {error}");
+                crate::cli::cowork_projects::ProjectStore::open_at(
+                    std::env::temp_dir().join("jcode-cowork-projects-fallback.json"),
+                )
+            })
         })
     }
 
@@ -609,12 +607,10 @@ impl CoworkRpc {
             if !matches {
                 continue;
             }
-            let replaces = best
-                .as_ref()
-                .is_none_or(|(best_spec, best_at, _)| {
-                    specificity > *best_spec
-                        || (specificity == *best_spec && rule.created_at >= *best_at)
-                });
+            let replaces = best.as_ref().is_none_or(|(best_spec, best_at, _)| {
+                specificity > *best_spec
+                    || (specificity == *best_spec && rule.created_at >= *best_at)
+            });
             if replaces {
                 best = Some((specificity, rule.created_at, rule.clone()));
             }
@@ -662,9 +658,9 @@ impl CoworkRpc {
     pub async fn publish_capability_token(&self) -> Result<PathBuf> {
         let path = token_file_path();
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.with_context(|| {
-                format!("failed to create directory for {}", path.display())
-            })?;
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("failed to create directory for {}", path.display()))?;
         }
         #[cfg(unix)]
         {
@@ -693,10 +689,9 @@ impl CoworkRpc {
         task_id: &str,
         mounts: Vec<CoworkMount>,
     ) -> Result<SessionRegistrations> {
-        let jail_roots = validate_workspace_roots(
-            mounts.iter().map(|mount| mount.path.clone()).collect(),
-        )
-        .await?;
+        let jail_roots =
+            validate_workspace_roots(mounts.iter().map(|mount| mount.path.clone()).collect())
+                .await?;
         let write_roots = validate_workspace_roots(
             mounts
                 .iter()
@@ -737,10 +732,9 @@ impl CoworkRpc {
         );
         let weak = Arc::downgrade(&self.inner);
         let artifact_task_id = task_id.clone();
-        let artifact_registration =
-            crate::tool::register_session_artifact_created_notifier(
-                session_id.clone(),
-                move |artifact| {
+        let artifact_registration = crate::tool::register_session_artifact_created_notifier(
+            session_id.clone(),
+            move |artifact| {
                 let weak = weak.clone();
                 let task_id = artifact_task_id.clone();
                 async move {
@@ -756,12 +750,12 @@ impl CoworkRpc {
                         .map(|_| ())
                         .map_err(|error| error.to_string())
                 }
-            });
+            },
+        );
         let weak = Arc::downgrade(&self.inner);
         let tool_invoked_task_id = task_id.clone();
-        let tool_invoked_registration = crate::tool::register_session_tool_invoked_notifier(
-            session_id,
-            move |invoked| {
+        let tool_invoked_registration =
+            crate::tool::register_session_tool_invoked_notifier(session_id, move |invoked| {
                 let weak = weak.clone();
                 let task_id = tool_invoked_task_id.clone();
                 async move {
@@ -777,8 +771,7 @@ impl CoworkRpc {
                         .map(|_| ())
                         .map_err(|error| error.to_string())
                 }
-            },
-        );
+            });
         Ok(SessionRegistrations {
             path_registration,
             write_registration,
@@ -788,199 +781,198 @@ impl CoworkRpc {
         })
     }
 
-pub async fn start_task(&self, launch: TaskLaunch) -> Result<String> {
-    self.start_task_with(
-        launch,
-        |goal, roots, model, task_id, instructions, resume_session, rpc| async move {
-            crate::cli::commands::run_cowork_task(
-                goal, roots, model, task_id, instructions, resume_session, rpc,
-            )
-            .await
-        },
-    )
-    .await
-}
-
-async fn start_task_with<F, Fut>(
-    &self,
-    launch: TaskLaunch,
-    run: F,
-) -> Result<String>
-where
-    F: FnOnce(
-            String,
-            Vec<PathBuf>,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<String>,
-            CoworkRpc,
-        ) -> Fut
-        + Send
-        + 'static,
-    Fut: Future<Output = Result<String>> + Send + 'static,
-{
-    anyhow::ensure!(!launch.goal.trim().is_empty(), "task goal cannot be empty");
-    anyhow::ensure!(
-        launch.reuse_task_id.is_none() || launch.resume_session.is_some(),
-        "reusing a task id requires the session to resume"
-    );
-    let allowed_roots = validate_workspace_roots(
-        launch.mounts.iter().map(|mount| mount.path.clone()).collect(),
-    )
-    .await?;
-    let task_id = launch
-        .reuse_task_id
-        .clone()
-        .unwrap_or_else(|| crate::id::new_id("cowork"));
-    if launch.resume_session.is_some() {
-        let running = self.inner.tasks.lock().await.contains_key(&task_id);
-        anyhow::ensure!(
-            !running,
-            "task {task_id} is still running; wait for it to finish before sending a follow-up"
-        );
-        let known = self.task_session_id(&task_id).await.is_some();
-        anyhow::ensure!(
-            known,
-            "no session recorded for task {task_id}; it cannot be resumed"
-        );
+    pub async fn start_task(&self, launch: TaskLaunch) -> Result<String> {
+        self.start_task_with(
+            launch,
+            |goal, roots, model, task_id, instructions, resume_session, rpc| async move {
+                crate::cli::commands::run_cowork_task(
+                    goal,
+                    roots,
+                    model,
+                    task_id,
+                    instructions,
+                    resume_session,
+                    rpc,
+                )
+                .await
+            },
+        )
+        .await
     }
-    let (start, started) = oneshot::channel();
-    let rpc = self.clone();
-    let run_task_id = task_id.clone();
-    // Follow-ups reuse the task id, so carry the previously recorded title
-    // forward — rebuilding the context with `title: None` would wipe the
-    // user's rename (and a fork's "Fork: …" title) on the first follow-up.
-    let carried_title = self
-        .task_context(&task_id)
-        .await
-        .and_then(|context| context.title);
-    let context = TaskContext {
-        mounts: launch.mounts.clone(),
-        project_id: launch.project_id.clone(),
-        model: launch.model.clone(),
-        goal: launch.goal.clone(),
-        title: carried_title,
-    };
-    let work = run(
-        launch.goal,
-        allowed_roots,
-        launch.model,
-        run_task_id.clone(),
-        launch.instructions,
-        launch.resume_session,
-        rpc.clone(),
-    );
-    let handle = tokio::spawn(async move {
-        if started.await.is_err() {
-            return;
-        }
-        let result = work.await;
-        rpc.inner.tasks.lock().await.remove(&run_task_id);
-        let (success, summary) = match result {
-            Ok(summary) => (true, Some(summary)),
-            Err(error) => (false, Some(error.to_string())),
-        };
-        let _ = rpc.emit_event(CoworkEvent::TaskCompleted {
-            task_id: run_task_id,
-            success,
-            summary,
-        });
-    });
-    self.inner
-        .tasks
-        .lock()
-        .await
-        .insert(task_id.clone(), handle);
-    let _ = start.send(());
-    // Record the launch context so a later follow-up can resume with the
-    // same workspace, project, and model (bounded, most recent kept).
+
+    async fn start_task_with<F, Fut>(&self, launch: TaskLaunch, run: F) -> Result<String>
+    where
+        F: FnOnce(
+                String,
+                Vec<PathBuf>,
+                Option<String>,
+                String,
+                Option<String>,
+                Option<String>,
+                CoworkRpc,
+            ) -> Fut
+            + Send
+            + 'static,
+        Fut: Future<Output = Result<String>> + Send + 'static,
     {
-        let mut contexts = self.inner.task_contexts.lock().await;
-        contexts.retain(|(existing, _)| existing != &task_id);
-        contexts.push_back((task_id.clone(), context));
-        while contexts.len() > 200 {
-            contexts.pop_front();
-        }
-    }
-    if let Some(project_id) = &launch.project_id {
-        let _ = self.project_store().record_task(project_id, &task_id);
-    }
-    Ok(task_id)
-}
-
-/// Recorded launch context for a task, if any (survives completion).
-pub async fn task_context(&self, task_id: &str) -> Option<TaskContext> {
-    self.inner
-        .task_contexts
-        .lock()
-        .await
-        .iter()
-        .rev()
-        .find(|(existing, _)| existing == task_id)
-        .map(|(_, context)| context.clone())
-}
-
-/// Whether a task's work is currently running.
-pub async fn task_is_running(&self, task_id: &str) -> bool {
-    self.inner.tasks.lock().await.contains_key(task_id)
-}
-
-/// Record a user-chosen display name for a task (double-click a tab title
-/// in the GUI). The tray menu and feed replay prefer it over the raw goal.
-/// Titles are trimmed, capped at 200 chars, and only stick to tasks the
-/// daemon has a recorded launch context for.
-pub async fn set_task_title(&self, task_id: &str, title: &str) -> bool {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let truncated: String = trimmed.chars().take(200).collect();
-    let mut contexts = self.inner.task_contexts.lock().await;
-    let matched = contexts
-        .iter_mut()
-        .rev()
-        .find(|(existing, _)| existing == task_id);
-    match matched {
-        Some((_, context)) => {
-            context.title = Some(truncated);
-            true
-        }
-        None => false,
-    }
-}
-
-/// Task ids currently registered and whether their work is still running,
-/// with recorded goals where known.
-pub async fn list_tasks(&self) -> Vec<TaskSummary> {
-    let ids: Vec<String> = self
-        .inner
-        .tasks
-        .lock()
-        .await
-        .keys()
-        .cloned()
-        .collect();
-    let contexts = self.inner.task_contexts.lock().await;
-    ids.into_iter()
-        .map(|task_id| {
-            let recorded = contexts
+        anyhow::ensure!(!launch.goal.trim().is_empty(), "task goal cannot be empty");
+        anyhow::ensure!(
+            launch.reuse_task_id.is_none() || launch.resume_session.is_some(),
+            "reusing a task id requires the session to resume"
+        );
+        let allowed_roots = validate_workspace_roots(
+            launch
+                .mounts
                 .iter()
-                .rev()
-                .find(|(existing, _)| *existing == task_id);
-            let goal = recorded
-                .map(|(_, context)| context.goal.clone())
-                .filter(|goal| !goal.is_empty());
-            let title = recorded.and_then(|(_, context)| context.title.clone());
-            TaskSummary {
-                task_id,
-                running: true,
-                goal,
-                title,
+                .map(|mount| mount.path.clone())
+                .collect(),
+        )
+        .await?;
+        let task_id = launch
+            .reuse_task_id
+            .clone()
+            .unwrap_or_else(|| crate::id::new_id("cowork"));
+        if launch.resume_session.is_some() {
+            let running = self.inner.tasks.lock().await.contains_key(&task_id);
+            anyhow::ensure!(
+                !running,
+                "task {task_id} is still running; wait for it to finish before sending a follow-up"
+            );
+            let known = self.task_session_id(&task_id).await.is_some();
+            anyhow::ensure!(
+                known,
+                "no session recorded for task {task_id}; it cannot be resumed"
+            );
+        }
+        let (start, started) = oneshot::channel();
+        let rpc = self.clone();
+        let run_task_id = task_id.clone();
+        // Follow-ups reuse the task id, so carry the previously recorded title
+        // forward — rebuilding the context with `title: None` would wipe the
+        // user's rename (and a fork's "Fork: …" title) on the first follow-up.
+        let carried_title = self
+            .task_context(&task_id)
+            .await
+            .and_then(|context| context.title);
+        let context = TaskContext {
+            mounts: launch.mounts.clone(),
+            project_id: launch.project_id.clone(),
+            model: launch.model.clone(),
+            goal: launch.goal.clone(),
+            title: carried_title,
+        };
+        let work = run(
+            launch.goal,
+            allowed_roots,
+            launch.model,
+            run_task_id.clone(),
+            launch.instructions,
+            launch.resume_session,
+            rpc.clone(),
+        );
+        let handle = tokio::spawn(async move {
+            if started.await.is_err() {
+                return;
             }
-        })
-        .collect()
-}
+            let result = work.await;
+            rpc.inner.tasks.lock().await.remove(&run_task_id);
+            let (success, summary) = match result {
+                Ok(summary) => (true, Some(summary)),
+                Err(error) => (false, Some(error.to_string())),
+            };
+            let _ = rpc.emit_event(CoworkEvent::TaskCompleted {
+                task_id: run_task_id,
+                success,
+                summary,
+            });
+        });
+        self.inner
+            .tasks
+            .lock()
+            .await
+            .insert(task_id.clone(), handle);
+        let _ = start.send(());
+        // Record the launch context so a later follow-up can resume with the
+        // same workspace, project, and model (bounded, most recent kept).
+        {
+            let mut contexts = self.inner.task_contexts.lock().await;
+            contexts.retain(|(existing, _)| existing != &task_id);
+            contexts.push_back((task_id.clone(), context));
+            while contexts.len() > 200 {
+                contexts.pop_front();
+            }
+        }
+        if let Some(project_id) = &launch.project_id {
+            let _ = self.project_store().record_task(project_id, &task_id);
+        }
+        Ok(task_id)
+    }
+
+    /// Recorded launch context for a task, if any (survives completion).
+    pub async fn task_context(&self, task_id: &str) -> Option<TaskContext> {
+        self.inner
+            .task_contexts
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find(|(existing, _)| existing == task_id)
+            .map(|(_, context)| context.clone())
+    }
+
+    /// Whether a task's work is currently running.
+    pub async fn task_is_running(&self, task_id: &str) -> bool {
+        self.inner.tasks.lock().await.contains_key(task_id)
+    }
+
+    /// Record a user-chosen display name for a task (double-click a tab title
+    /// in the GUI). The tray menu and feed replay prefer it over the raw goal.
+    /// Titles are trimmed, capped at 200 chars, and only stick to tasks the
+    /// daemon has a recorded launch context for.
+    pub async fn set_task_title(&self, task_id: &str, title: &str) -> bool {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let truncated: String = trimmed.chars().take(200).collect();
+        let mut contexts = self.inner.task_contexts.lock().await;
+        let matched = contexts
+            .iter_mut()
+            .rev()
+            .find(|(existing, _)| existing == task_id);
+        match matched {
+            Some((_, context)) => {
+                context.title = Some(truncated);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Task ids currently registered and whether their work is still running,
+    /// with recorded goals where known.
+    pub async fn list_tasks(&self) -> Vec<TaskSummary> {
+        let ids: Vec<String> = self.inner.tasks.lock().await.keys().cloned().collect();
+        let contexts = self.inner.task_contexts.lock().await;
+        ids.into_iter()
+            .map(|task_id| {
+                let recorded = contexts
+                    .iter()
+                    .rev()
+                    .find(|(existing, _)| *existing == task_id);
+                let goal = recorded
+                    .map(|(_, context)| context.goal.clone())
+                    .filter(|goal| !goal.is_empty());
+                let title = recorded.and_then(|(_, context)| context.title.clone());
+                TaskSummary {
+                    task_id,
+                    running: true,
+                    goal,
+                    title,
+                }
+            })
+            .collect()
+    }
 
     pub async fn stop_task(&self, task_id: &str) -> bool {
         let handle = self.inner.tasks.lock().await.remove(task_id);
@@ -1547,29 +1539,65 @@ pub(crate) async fn validate_workspace_roots(roots: Vec<PathBuf>) -> Result<Vec<
 pub const TOOL_CATALOG: &[(&str, &str, bool)] = &[
     ("read", "Read a file from a mounted folder", true),
     ("ls", "List directory contents", true),
-    ("agentgrep", "Search file contents across the workspace", true),
+    (
+        "agentgrep",
+        "Search file contents across the workspace",
+        true,
+    ),
     ("glob", "Find files by glob pattern", true),
     ("webfetch", "Fetch a URL into the transcript", true),
     ("websearch", "Search the web", true),
     ("write", "Create or overwrite a file", false),
     ("edit", "Edit an existing file", false),
-    ("replace", "Replace text in a file (alias: multiedit)", false),
-    ("apply_patch", "Apply a structured patch across files", false),
+    (
+        "replace",
+        "Replace text in a file (alias: multiedit)",
+        false,
+    ),
+    (
+        "apply_patch",
+        "Apply a structured patch across files",
+        false,
+    ),
     ("bash", "Run a shell command inside the workspace", false),
-    ("office_docs", "Author xlsx / docx / pptx / pdf documents", false),
+    (
+        "office_docs",
+        "Author xlsx / docx / pptx / pdf documents",
+        false,
+    ),
     ("browser", "Control a browser session", false),
     ("open", "Open a file or URL in the OS default app", false),
-    ("computer_use", "Drive the Windows UI (mouse, keyboard, screenshots)", false),
-    ("macos_computer_use", "Drive the macOS UI (macOS builds)", false),
-    ("compile_remote", "Compile on the remote build service", false),
+    (
+        "computer_use",
+        "Drive the Windows UI (mouse, keyboard, screenshots)",
+        false,
+    ),
+    (
+        "macos_computer_use",
+        "Drive the macOS UI (macOS builds)",
+        false,
+    ),
+    (
+        "compile_remote",
+        "Compile on the remote build service",
+        false,
+    ),
     ("bg", "Run a background job and collect it later", false),
     ("todo", "Maintain the task's own todo list", false),
-    ("memory", "Read and write the persistent memory store", false),
+    (
+        "memory",
+        "Read and write the persistent memory store",
+        false,
+    ),
     ("session_search", "Semantic search over past sessions", true),
     ("schedule", "Queue a scheduled follow-up task", false),
     ("gmail", "Read and search Gmail (when connected)", false),
     ("calendar", "Read Google Calendar (when connected)", false),
-    ("batch", "Run multiple tool calls in parallel (opt-in)", false),
+    (
+        "batch",
+        "Run multiple tool calls in parallel (opt-in)",
+        false,
+    ),
     ("swarm", "Coordinate sub-agents (per-session)", false),
     ("codemode", "Compose tools into scripts (opt-in)", false),
     ("selfdev", "jcode self-development tasks (opt-in)", false),
@@ -1635,7 +1663,9 @@ fn transcript_message(message: &crate::session::StoredMessage) -> Option<Value> 
     let mut events: Vec<Value> = Vec::new();
     for block in &message.content {
         match block {
-            crate::message::ContentBlock::Text { text: block_text, .. } => {
+            crate::message::ContentBlock::Text {
+                text: block_text, ..
+            } => {
                 let trimmed = block_text.trim_start();
                 if trimmed.starts_with("<system-reminder>") || block_text.trim().is_empty() {
                     continue;
@@ -1651,9 +1681,7 @@ fn transcript_message(message: &crate::session::StoredMessage) -> Option<Value> 
                 "input": truncate_chars(&input.to_string(), 400),
             })),
             crate::message::ContentBlock::ToolResult {
-                content,
-                is_error,
-                ..
+                content, is_error, ..
             } => events.push(json!({
                 "type": "tool_result",
                 "text": truncate_chars(content, TRANSCRIPT_TOOL_RESULT_CAP),
@@ -1786,8 +1814,7 @@ async fn run_due_schedule_entries(rpc: &CoworkRpc) -> Result<()> {
         let project = match rpc.project_store().get(&entry.project_id) {
             Ok(project) => project,
             Err(error) => {
-                store
-                    .mark_failed(&entry.id, format!("project unavailable: {error}"))?;
+                store.mark_failed(&entry.id, format!("project unavailable: {error}"))?;
                 continue;
             }
         };
@@ -1805,7 +1832,10 @@ async fn run_due_schedule_entries(rpc: &CoworkRpc) -> Result<()> {
                     access: mount.access,
                 })
                 .collect(),
-            model: entry.model.clone().or_else(|| project.model_default.clone()),
+            model: entry
+                .model
+                .clone()
+                .or_else(|| project.model_default.clone()),
             instructions: if project.instructions.trim().is_empty() {
                 None
             } else {
@@ -1922,10 +1952,7 @@ fn mcp_list_result(path: &Path) -> Value {
     let list = servers
         .iter()
         .map(|(name, spec)| {
-            let enabled = spec
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
+            let enabled = spec.get("enabled").and_then(Value::as_bool).unwrap_or(true)
                 && !spec
                     .get("disabled")
                     .and_then(Value::as_bool)
@@ -2030,9 +2057,10 @@ fn api_key_target_for(
         LoginProviderTarget::ClaudeApiKey => {
             Some(ApiKeyTarget::EnvFile("anthropic.env", "ANTHROPIC_API_KEY"))
         }
-        LoginProviderTarget::OpenRouter => {
-            Some(ApiKeyTarget::EnvFile("openrouter.env", "OPENROUTER_API_KEY"))
-        }
+        LoginProviderTarget::OpenRouter => Some(ApiKeyTarget::EnvFile(
+            "openrouter.env",
+            "OPENROUTER_API_KEY",
+        )),
         LoginProviderTarget::Bedrock => Some(ApiKeyTarget::EnvFile(
             crate::provider::bedrock::ENV_FILE,
             crate::provider::bedrock::API_KEY_ENV,
@@ -2088,18 +2116,14 @@ fn validate_api_key(key: &str) -> Result<&str> {
     Ok(key)
 }
 
-fn find_login_provider(provider_id: &str) -> Result<crate::provider_catalog::LoginProviderDescriptor> {
+fn find_login_provider(
+    provider_id: &str,
+) -> Result<crate::provider_catalog::LoginProviderDescriptor> {
     crate::provider_catalog::login_providers()
         .iter()
         .copied()
-        .find(|provider| {
-            provider.id == provider_id || provider.aliases.contains(&provider_id)
-        })
-        .with_context(|| {
-            format!(
-                "unknown provider {provider_id:?}; see auth.status for the list"
-            )
-        })
+        .find(|provider| provider.id == provider_id || provider.aliases.contains(&provider_id))
+        .with_context(|| format!("unknown provider {provider_id:?}; see auth.status for the list"))
 }
 
 fn auth_set_api_key(provider_id: &str, api_key: &str) -> Result<Value> {
@@ -2265,13 +2289,8 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
             "version": PROTOCOL_VERSION,
             "protocol_version": PROTOCOL_VERSION,
         })),
-        "list_models" => rpc
-            .list_models()
-            .await
-            .map_err(|error| (-32000, error)),
-        "settings.get" => {
-            Ok(json!({ "approval_mode": rpc.approval_policy().as_str() }))
-        }
+        "list_models" => rpc.list_models().await.map_err(|error| (-32000, error)),
+        "settings.get" => Ok(json!({ "approval_mode": rpc.approval_policy().as_str() })),
         "settings.update" => {
             let mode = request.params.get("approval_mode").and_then(Value::as_str);
             match mode.and_then(ApprovalPolicy::parse) {
@@ -2282,8 +2301,7 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                     .map_err(|error| (-32000, error.to_string())),
                 None => Err((
                     -32602,
-                    "params require approval_mode of always_ask or auto_allow_readonly"
-                        .to_string(),
+                    "params require approval_mode of always_ask or auto_allow_readonly".to_string(),
                 )),
             }
         }
@@ -2295,8 +2313,16 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                     store
                         .create(
                             name,
-                            request.params.get("icon").and_then(Value::as_str).unwrap_or(""),
-                            request.params.get("purpose").and_then(Value::as_str).unwrap_or(""),
+                            request
+                                .params
+                                .get("icon")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                            request
+                                .params
+                                .get("purpose")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
                             request
                                 .params
                                 .get("instructions")
@@ -2322,11 +2348,11 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
             .project_store()
             .list()
             .map(|projects| {
-                    json!({ "projects": projects
+                json!({ "projects": projects
                         .iter()
                         .map(|project| project.view_json())
                         .collect::<Vec<_>>() })
-                })
+            })
             .map_err(|error| (-32000, error.to_string())),
         "project.get" | "mount.list" => {
             let project_id = request.params.get("project_id").and_then(Value::as_str);
@@ -2342,10 +2368,22 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
         "project.update" => {
             let project_id = request.params.get("project_id").and_then(Value::as_str);
             let Some(project_id) = project_id else {
-                return Some(rpc_error(Some(id), -32602, "params require string project_id"));
+                return Some(rpc_error(
+                    Some(id),
+                    -32602,
+                    "params require string project_id",
+                ));
             };
-            let name = request.params.get("name").and_then(Value::as_str).map(str::to_owned);
-            let icon = request.params.get("icon").and_then(Value::as_str).map(str::to_owned);
+            let name = request
+                .params
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let icon = request
+                .params
+                .get("icon")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let purpose = request
                 .params
                 .get("purpose")
@@ -2424,17 +2462,15 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
         "mount.add" => {
             let project_id = request.params.get("project_id").and_then(Value::as_str);
             let path = request.params.get("path").and_then(Value::as_str);
-            let access = request.params.get("access").and_then(Value::as_str).and_then(
-                |value| match value {
-                    "read_only" => {
-                        Some(crate::cli::cowork_projects::MountAccess::ReadOnly)
-                    }
-                    "read_write" => {
-                        Some(crate::cli::cowork_projects::MountAccess::ReadWrite)
-                    }
+            let access = request
+                .params
+                .get("access")
+                .and_then(Value::as_str)
+                .and_then(|value| match value {
+                    "read_only" => Some(crate::cli::cowork_projects::MountAccess::ReadOnly),
+                    "read_write" => Some(crate::cli::cowork_projects::MountAccess::ReadWrite),
                     _ => None,
-                },
-            );
+                });
             match (project_id, path, access) {
                 (Some(project_id), Some(path), Some(access)) => {
                     let store_path = rpc.project_store().store_path().to_owned();
@@ -2449,7 +2485,10 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                     };
                     match tokio::task::spawn_blocking(move || {
                         crate::cli::cowork_projects::ProjectStore::add_mount_sync(
-                            &store_path, &project_id, &path, access,
+                            &store_path,
+                            &project_id,
+                            &path,
+                            access,
                         )
                     })
                     .await
@@ -2486,7 +2525,9 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                     let audit_path = path.display().to_string();
                     match tokio::task::spawn_blocking(move || {
                         crate::cli::cowork_projects::ProjectStore::revoke_mount_sync(
-                            &store_path, &project_id, &path,
+                            &store_path,
+                            &project_id,
+                            &path,
                         )
                     })
                     .await
@@ -2826,8 +2867,7 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(200)
-                .clamp(1, TRANSCRIPT_MESSAGE_LIMIT as u64)
-                as usize;
+                .clamp(1, TRANSCRIPT_MESSAGE_LIMIT as u64) as usize;
             let Some(session_id) = rpc.task_session_id(task_id).await else {
                 return Some(rpc_error(
                     Some(id),
@@ -3050,11 +3090,10 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
             let task_id = request.params.get("task_id").and_then(Value::as_str);
             let message_id = request.params.get("message_id").and_then(Value::as_str);
             match (task_id, message_id.filter(|id| !id.trim().is_empty())) {
-                (Some(task_id), Some(message_id)) => {
-                    rpc.rewind_task(task_id, message_id)
-                        .await
-                        .map_err(|error| (-32000, error.to_string()))
-                }
+                (Some(task_id), Some(message_id)) => rpc
+                    .rewind_task(task_id, message_id)
+                    .await
+                    .map_err(|error| (-32000, error.to_string())),
                 _ => Err((
                     -32602,
                     "params require string task_id and string message_id".to_string(),
@@ -3088,7 +3127,9 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                 return Some(rpc_error(
                     Some(id),
                     -32000,
-                    format!("task {task_id} is still running; wait for it to finish before sending a follow-up"),
+                    format!(
+                        "task {task_id} is still running; wait for it to finish before sending a follow-up"
+                    ),
                 ));
             }
             let Some(session_id) = rpc.task_session_id(task_id).await else {
@@ -3390,8 +3431,8 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::BufReader;
     use test_support::lock_store_env;
+    use tokio::io::BufReader;
 
     /// Build a request that carries the daemon's capability token.
     fn authed_request(rpc: &CoworkRpc, id: i64, method: &str, params: Value) -> RpcRequest {
@@ -3549,12 +3590,9 @@ mod tests {
     #[tokio::test]
     async fn ping_uses_json_rpc_2_response_shape() {
         let rpc = CoworkRpc::new();
-        let response = dispatch_request(
-            authed_request(&rpc, 7, "ping", Value::Null),
-            &rpc,
-        )
-        .await
-        .unwrap();
+        let response = dispatch_request(authed_request(&rpc, 7, "ping", Value::Null), &rpc)
+            .await
+            .unwrap();
 
         assert_eq!(response["jsonrpc"], "2.0");
         assert_eq!(response["id"], 7);
@@ -3603,8 +3641,10 @@ mod tests {
         assert!(restarted.remove_rule(&deny.id));
         assert!(!restarted.remove_rule(&deny.id), "second remove is a no-op");
         assert_eq!(restarted.permission_rules().len(), 1);
-        assert!(restarted.permission_rules()[0].scope != RuleScope::Global
-            || restarted.permission_rules()[0].decision == RuleDecision::Allow);
+        assert!(
+            restarted.permission_rules()[0].scope != RuleScope::Global
+                || restarted.permission_rules()[0].decision == RuleDecision::Allow
+        );
         unsafe { std::env::remove_var("JCODE_COWORK_STORE_DIR") };
     }
 
@@ -3642,7 +3682,8 @@ mod tests {
             Some(RuleDecision::Deny)
         );
         assert_eq!(
-            rpc.evaluate_permission_rules("bash", None).map(|rule| rule.decision),
+            rpc.evaluate_permission_rules("bash", None)
+                .map(|rule| rule.decision),
             Some(RuleDecision::Deny)
         );
         // No rule for the tool → no decision.
@@ -3770,7 +3811,12 @@ mod tests {
             panic!("expected ApprovalRequired");
         };
         let response = dispatch_request(
-            authed_request(&rpc, 90, "approve_tool_call", json!({ "id": id, "approved": true })),
+            authed_request(
+                &rpc,
+                90,
+                "approve_tool_call",
+                json!({ "id": id, "approved": true }),
+            ),
             &rpc,
         )
         .await
@@ -3795,9 +3841,17 @@ mod tests {
             .into_iter()
             .map(|entry| entry.kind)
             .collect();
-        for expected in ["rule_added", "rule_deny", "policy_changed", "policy_allow", "user_allow"]
-        {
-            assert!(kinds.contains(&expected.to_string()), "missing {expected}: {kinds:?}");
+        for expected in [
+            "rule_added",
+            "rule_deny",
+            "policy_changed",
+            "policy_allow",
+            "user_allow",
+        ] {
+            assert!(
+                kinds.contains(&expected.to_string()),
+                "missing {expected}: {kinds:?}"
+            );
         }
     }
 
@@ -3807,7 +3861,11 @@ mod tests {
         let handle = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         });
-        rpc.inner.tasks.lock().await.insert("task-1".to_owned(), handle);
+        rpc.inner
+            .tasks
+            .lock()
+            .await
+            .insert("task-1".to_owned(), handle);
         rpc.inner.task_contexts.lock().await.push_back((
             "task-1".to_owned(),
             TaskContext {
@@ -3967,14 +4025,20 @@ mod tests {
         )
         .await
         .unwrap();
-        let rule_id = response["result"]["rule"]["id"].as_str().unwrap().to_owned();
+        let rule_id = response["result"]["rule"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(response["result"]["rule"]["tool"], "websearch");
         assert_eq!(response["result"]["rule"]["decision"], "allow");
         assert_eq!(response["result"]["rule"]["scope"]["kind"], "global");
 
-        let response = dispatch_request(authed_request(&rpc, 61, "permissions.list", json!({})), &rpc)
-            .await
-            .unwrap();
+        let response = dispatch_request(
+            authed_request(&rpc, 61, "permissions.list", json!({})),
+            &rpc,
+        )
+        .await
+        .unwrap();
         assert_eq!(response["result"]["rules"].as_array().unwrap().len(), 1);
 
         // Invalid decision and unknown scope are rejected cleanly.
@@ -4010,9 +4074,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["result"]["removed"], true);
-        let response = dispatch_request(authed_request(&rpc, 65, "permissions.list", json!({})), &rpc)
-            .await
-            .unwrap();
+        let response = dispatch_request(
+            authed_request(&rpc, 65, "permissions.list", json!({})),
+            &rpc,
+        )
+        .await
+        .unwrap();
         assert_eq!(response["result"]["rules"].as_array().unwrap().len(), 0);
         unsafe { std::env::remove_var("JCODE_COWORK_STORE_DIR") };
     }
@@ -4041,7 +4108,11 @@ mod tests {
         let handle = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         });
-        rpc.inner.tasks.lock().await.insert("task-1".to_owned(), handle);
+        rpc.inner
+            .tasks
+            .lock()
+            .await
+            .insert("task-1".to_owned(), handle);
         rpc.inner.task_contexts.lock().await.push_back((
             "task-1".to_owned(),
             TaskContext {
@@ -4098,7 +4169,11 @@ mod tests {
         let handle = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         });
-        rpc.inner.tasks.lock().await.insert("task-2".to_owned(), handle);
+        rpc.inner
+            .tasks
+            .lock()
+            .await
+            .insert("task-2".to_owned(), handle);
 
         let response = dispatch_request(authed_request(&rpc, 70, "shutdown", json!({})), &rpc)
             .await
@@ -4198,24 +4273,38 @@ mod tests {
 
         // A fresh daemon loads the persisted policy (restart continuity).
         let restarted = CoworkRpc::new();
-        assert_eq!(restarted.approval_policy(), ApprovalPolicy::AutoAllowReadonly);
+        assert_eq!(
+            restarted.approval_policy(),
+            ApprovalPolicy::AutoAllowReadonly
+        );
 
         // Read-only tools are auto-approved without emitting an event.
         let decision = restarted
             .request_tool_approval("call-r1", "read", "Read report.xlsx", "task-1")
             .await
             .unwrap();
-        assert!(decision, "read must be auto-approved in auto_allow_readonly");
+        assert!(
+            decision,
+            "read must be auto-approved in auto_allow_readonly"
+        );
 
         // Non-read-only tools still need a connected client to decide.
         let denied = restarted
             .request_tool_approval("call-r2", "bash", "Run cleanup.sh", "task-1")
             .await;
-        assert!(denied.is_err(), "bash must still require an explicit decision");
+        assert!(
+            denied.is_err(),
+            "bash must still require an explicit decision"
+        );
 
         // Invalid modes are rejected at the protocol surface.
         let response = dispatch_request(
-            authed_request(&rpc, 21, "settings.update", json!({ "approval_mode": "yolo" })),
+            authed_request(
+                &rpc,
+                21,
+                "settings.update",
+                json!({ "approval_mode": "yolo" }),
+            ),
             &rpc,
         )
         .await
@@ -4274,7 +4363,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(response["result"]["project"]["mounts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            response["result"]["project"]["mounts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
 
         // The task list is empty before starting anything.
         let response = dispatch_request(authed_request(&rpc, 32, "task.list", json!({})), &rpc)
@@ -4434,12 +4529,7 @@ mod tests {
         let renamed = workspace.path().join("mount-me-renamed");
         std::fs::rename(&mounted, &renamed).unwrap();
         let response = dispatch_request(
-            authed_request(
-                &rpc,
-                62,
-                "mount.list",
-                json!({ "project_id": project_id }),
-            ),
+            authed_request(&rpc, 62, "mount.list", json!({ "project_id": project_id })),
             &rpc,
         )
         .await
@@ -4447,19 +4537,17 @@ mod tests {
         let mount = &response["result"]["project"]["mounts"][0];
         assert_eq!(mount["health"], "moved", "got: {mount}");
         assert!(
-            mount["current_path"].as_str().unwrap().ends_with("mount-me-renamed"),
+            mount["current_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("mount-me-renamed"),
             "got: {mount}"
         );
 
         // Deleted outright: disconnected, no current_path.
         std::fs::remove_dir(&renamed).unwrap();
         let response = dispatch_request(
-            authed_request(
-                &rpc,
-                63,
-                "mount.list",
-                json!({ "project_id": project_id }),
-            ),
+            authed_request(&rpc, 63, "mount.list", json!({ "project_id": project_id })),
             &rpc,
         )
         .await
@@ -4511,10 +4599,7 @@ mod tests {
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0]["task_id"].as_str().unwrap(), "task-live");
         assert_eq!(tasks[0]["running"], true);
-        assert_eq!(
-            tasks[0]["goal"].as_str().unwrap(),
-            "Draft the launch brief"
-        );
+        assert_eq!(tasks[0]["goal"].as_str().unwrap(), "Draft the launch brief");
     }
 
     #[tokio::test]
@@ -4532,7 +4617,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let project_id = response["result"]["project"]["id"].as_str().unwrap().to_owned();
+        let project_id = response["result"]["project"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
         let folder = tempfile::tempdir().unwrap();
         let response = dispatch_request(
@@ -4564,7 +4652,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            response["result"]["project"]["mounts"].as_array().unwrap().len(),
+            response["result"]["project"]["mounts"]
+                .as_array()
+                .unwrap()
+                .len(),
             0
         );
 
@@ -4615,7 +4706,10 @@ mod tests {
                 .iter()
                 .find(|tool| tool["name"] == *read_only_tool)
                 .unwrap_or_else(|| panic!("tool catalog missing {read_only_tool}"));
-            assert_eq!(entry["read_only"], true, "{read_only_tool} must be read-only");
+            assert_eq!(
+                entry["read_only"], true,
+                "{read_only_tool} must be read-only"
+            );
         }
         assert!(tools.iter().any(|tool| tool["name"] == "mcp__*"));
     }
@@ -4667,7 +4761,10 @@ mod tests {
         .unwrap();
         mcp_remove_server(&path, "dropme").unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("custom_future_field"), "unknown fields survive: {raw}");
+        assert!(
+            raw.contains("custom_future_field"),
+            "unknown fields survive: {raw}"
+        );
         assert!(!raw.contains("dropme"));
     }
 
@@ -4725,10 +4822,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["error"]["code"], -32000);
-        assert!(response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no session recorded"));
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no session recorded")
+        );
     }
 
     /// Point the cowork store and the jcode session store at fresh temp dirs
@@ -4808,7 +4907,12 @@ mod tests {
         ));
 
         let response = dispatch_request(
-            authed_request(&rpc, 110, "task.fork", json!({ "source_task_id": "task-src" })),
+            authed_request(
+                &rpc,
+                110,
+                "task.fork",
+                json!({ "source_task_id": "task-src" }),
+            ),
             &rpc,
         )
         .await
@@ -4836,7 +4940,12 @@ mod tests {
         // The transcript the forked tab would show carries per-message ids
         // and only the visible conversation.
         let transcript = dispatch_request(
-            authed_request(&rpc, 111, "task.transcript", json!({ "task_id": fork_task_id })),
+            authed_request(
+                &rpc,
+                111,
+                "task.transcript",
+                json!({ "task_id": fork_task_id }),
+            ),
             &rpc,
         )
         .await
@@ -4849,8 +4958,9 @@ mod tests {
         assert_eq!(messages[1]["text"], "first answer");
 
         // The fork is auditable.
-        let entries = crate::cli::cowork_audit::query(None, Some(fork_task_id), Some("task_forked"), 10)
-            .unwrap();
+        let entries =
+            crate::cli::cowork_audit::query(None, Some(fork_task_id), Some("task_forked"), 10)
+                .unwrap();
         assert_eq!(entries.len(), 1);
     }
 
@@ -4877,10 +4987,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["error"]["code"], -32000);
-        assert!(response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("still running"));
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("still running")
+        );
         let _ = rpc.stop_task(&task_id).await;
     }
 
@@ -4921,10 +5033,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["error"]["code"], -32000);
-        assert!(response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not found"));
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not found")
+        );
 
         let response = dispatch_request(
             authed_request(
@@ -4949,7 +5063,12 @@ mod tests {
         assert!(reloaded.provider_session_id.is_none());
 
         let transcript = dispatch_request(
-            authed_request(&rpc, 115, "task.transcript", json!({ "task_id": "task-rw" })),
+            authed_request(
+                &rpc,
+                115,
+                "task.transcript",
+                json!({ "task_id": "task-rw" }),
+            ),
             &rpc,
         )
         .await
@@ -4958,8 +5077,9 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["text"], "two");
 
-        let entries = crate::cli::cowork_audit::query(None, Some("task-rw"), Some("task_rewound"), 10)
-            .unwrap();
+        let entries =
+            crate::cli::cowork_audit::query(None, Some("task-rw"), Some("task_rewound"), 10)
+                .unwrap();
         assert_eq!(entries.len(), 1);
     }
 
@@ -4978,7 +5098,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let project_id = response["result"]["project"]["id"].as_str().unwrap().to_owned();
+        let project_id = response["result"]["project"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
         let run_at = now_unix_secs() + 3_600;
         let response = dispatch_request(
@@ -4997,7 +5120,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["result"]["entry"]["status"], "pending");
-        let entry_id = response["result"]["entry"]["id"].as_str().unwrap().to_owned();
+        let entry_id = response["result"]["entry"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
         let response = dispatch_request(authed_request(&rpc, 72, "schedule.list", json!({})), &rpc)
             .await
@@ -5058,10 +5184,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["error"]["code"], -32000);
-        assert!(response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("unknown provider"));
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("unknown provider")
+        );
     }
 
     #[tokio::test]
@@ -5097,10 +5225,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["error"]["code"], -32000);
-        assert!(response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no session recorded"));
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no session recorded")
+        );
     }
 
     #[tokio::test]
@@ -5131,10 +5261,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response["error"]["code"], -32000);
-        assert!(response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("still running"));
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("still running")
+        );
         let _ = rpc.stop_task(&task_id).await;
     }
 
@@ -5143,9 +5275,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let rpc = CoworkRpc::new();
         let mut events = rpc.subscribe();
-        let calls: std::sync::Arc<
-            std::sync::Mutex<Vec<(Option<String>, String, Option<String>)>>,
-        > = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls: std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, String, Option<String>)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let calls_in_task = std::sync::Arc::clone(&calls);
         let launch = TaskLaunch {
             goal: "First turn".to_owned(),
@@ -5162,10 +5293,7 @@ mod tests {
                 move |goal, _roots, model, _task_id, _instructions, resume, _rpc| {
                     let calls = std::sync::Arc::clone(&calls_in_task);
                     async move {
-                        calls
-                            .lock()
-                            .unwrap()
-                            .push((resume, goal, model));
+                        calls.lock().unwrap().push((resume, goal, model));
                         Ok("first done".to_owned())
                     }
                 },
@@ -5207,10 +5335,7 @@ mod tests {
                 move |goal, _roots, model, _task_id, _instructions, resume, _rpc| {
                     let calls = std::sync::Arc::clone(&calls_in_followup);
                     async move {
-                        calls
-                            .lock()
-                            .unwrap()
-                            .push((resume, goal, model));
+                        calls.lock().unwrap().push((resume, goal, model));
                         Ok("follow-up done".to_owned())
                     }
                 },
@@ -5256,7 +5381,10 @@ mod tests {
         );
         assert_eq!(launch.goal, "Do it again");
         assert_eq!(launch.model.as_deref(), Some("original-model"));
-        assert_eq!(launch.instructions.as_deref(), Some("Always cite the source."));
+        assert_eq!(
+            launch.instructions.as_deref(),
+            Some("Always cite the source.")
+        );
         assert_eq!(launch.project_id.as_deref(), Some("proj-1"));
         assert_eq!(launch.resume_session.as_deref(), Some("sess-1"));
         assert_eq!(launch.reuse_task_id.as_deref(), Some("task-1"));
@@ -5279,12 +5407,7 @@ mod tests {
         let rpc = CoworkRpc::new();
         // Missing message entirely.
         let response = dispatch_request(
-            authed_request(
-                &rpc,
-                94,
-                "task.followup",
-                json!({ "task_id": "cowork-x" }),
-            ),
+            authed_request(&rpc, 94, "task.followup", json!({ "task_id": "cowork-x" })),
             &rpc,
         )
         .await

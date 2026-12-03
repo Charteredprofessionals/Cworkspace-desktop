@@ -94,11 +94,10 @@ pub(crate) use jcode_tool_core::intent_schema_property;
 pub use jcode_tool_core::{
     ArtifactCreated, SessionApprovalRegistration, SessionArtifactCreatedRegistration,
     SessionPathValidatorRegistration, SessionToolInvokedRegistration,
-    SessionWritePathValidatorRegistration, StdinInputRequest, Tool, ToolContext,
-    ToolExecutionMode, ToolInvoked, register_session_approval_requester,
-    register_session_artifact_created_notifier, register_session_path_validator,
-    register_session_tool_invoked_notifier, register_session_write_path_validator,
-    verify_session_write_path,
+    SessionWritePathValidatorRegistration, StdinInputRequest, Tool, ToolContext, ToolExecutionMode,
+    ToolInvoked, register_session_approval_requester, register_session_artifact_created_notifier,
+    register_session_path_validator, register_session_tool_invoked_notifier,
+    register_session_write_path_validator, verify_session_write_path,
 };
 pub use jcode_tool_types::{ToolImage, ToolOutput};
 pub(crate) use session_search::spawn_recent_index_warmup;
@@ -1124,9 +1123,7 @@ impl Registry {
         )
         .await
         {
-            crate::logging::debug(&format!(
-                "cowork ToolInvoked delivery skipped: {error}"
-            ));
+            crate::logging::debug(&format!("cowork ToolInvoked delivery skipped: {error}"));
         }
 
         let started_at = std::time::Instant::now();

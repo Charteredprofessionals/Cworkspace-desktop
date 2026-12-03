@@ -79,7 +79,11 @@ pub fn write_report(path: &Path, title: &str, sections: &[PdfSection]) -> Result
         current.extend_from_slice(
             format!(
                 "BT 1 0 0 1 {} {} Tm /{} {} Tf ({}) Tj ET\n",
-                MARGIN, y, font, size, pdf_escape(text)
+                MARGIN,
+                y,
+                font,
+                size,
+                pdf_escape(text)
             )
             .as_bytes(),
         );
@@ -262,7 +266,10 @@ mod tests {
         assert!(text.contains("Findings"), "heading missing");
         assert!(text.contains("measurable gains"), "body missing");
         // Escaped literal-string characters survive as themselves.
-        assert!(text.contains("contingencies"), "escaped parens text missing");
+        assert!(
+            text.contains("contingencies"),
+            "escaped parens text missing"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -280,7 +287,10 @@ mod tests {
 
         let document = lopdf::Document::load(&path).unwrap();
         let page_count = document.get_pages().len();
-        assert!(page_count >= 2, "expected multi-page output, got {page_count}");
+        assert!(
+            page_count >= 2,
+            "expected multi-page output, got {page_count}"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

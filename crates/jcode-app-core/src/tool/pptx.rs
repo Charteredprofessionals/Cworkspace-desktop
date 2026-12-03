@@ -55,12 +55,21 @@ pub fn write_deck(path: &Path, title: &str, slides: &[PptxSlide]) -> Result<()> 
     add("docProps/core.xml", &core_props(title))?;
     add("docProps/app.xml", APP_PROPS)?;
     add("ppt/presentation.xml", &presentation(slides.len()))?;
-    add("ppt/_rels/presentation.xml.rels", &presentation_rels(slides.len()))?;
+    add(
+        "ppt/_rels/presentation.xml.rels",
+        &presentation_rels(slides.len()),
+    )?;
     add("ppt/theme/theme1.xml", THEME)?;
     add("ppt/slideMasters/slideMaster1.xml", SLIDE_MASTER)?;
-    add("ppt/slideMasters/_rels/slideMaster1.xml.rels", SLIDE_MASTER_RELS)?;
+    add(
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        SLIDE_MASTER_RELS,
+    )?;
     add("ppt/slideLayouts/slideLayout1.xml", SLIDE_LAYOUT)?;
-    add("ppt/slideLayouts/_rels/slideLayout1.xml.rels", SLIDE_LAYOUT_RELS)?;
+    add(
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        SLIDE_LAYOUT_RELS,
+    )?;
     for (index, slide) in slides.iter().enumerate() {
         let number = index + 1;
         add(&format!("ppt/slides/slide{number}.xml"), &slide_xml(slide))?;
@@ -366,7 +375,10 @@ mod tests {
                     "Overview",
                     vec!["Revenue up 12%".into(), "Churn flat".into()],
                 ),
-                PptxSlide::new("Risks", vec!["Vendor budget & timing <needs> review".into()]),
+                PptxSlide::new(
+                    "Risks",
+                    vec!["Vendor budget & timing <needs> review".into()],
+                ),
                 PptxSlide::new("Blank body".to_owned(), vec![]),
             ],
         )
@@ -391,7 +403,10 @@ mod tests {
             "ppt/slides/slide2.xml",
             "ppt/slides/slide3.xml",
         ] {
-            assert!(names.iter().any(|name| name == required), "missing {required}");
+            assert!(
+                names.iter().any(|name| name == required),
+                "missing {required}"
+            );
         }
 
         let mut presentation = String::new();

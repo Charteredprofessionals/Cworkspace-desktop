@@ -121,12 +121,14 @@ fn cowork_denylist_matches(command: &str) -> bool {
     }
 
     // Network writes across the common clients.
-    if tokens
+    if tokens.iter().any(|token| {
+        matches!(
+            *token,
+            "curl" | "wget" | "invoke-webrequest" | "invoke-restmethod"
+        )
+    }) && tokens
         .iter()
-        .any(|token| matches!(*token, "curl" | "wget" | "invoke-webrequest" | "invoke-restmethod"))
-        && tokens
-            .iter()
-            .any(|token| matches!(*token, "post" | "put" | "delete"))
+        .any(|token| matches!(*token, "post" | "put" | "delete"))
     {
         return true;
     }

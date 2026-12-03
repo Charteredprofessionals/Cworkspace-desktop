@@ -318,10 +318,7 @@ where
 /// validator when no write validator is registered so existing sessions
 /// (single shared root) are unaffected; when one IS registered, only the
 /// writable subset of mounts accepts the path.
-pub fn verify_session_write_path(
-    session_id: &str,
-    path: &Path,
-) -> Result<Option<PathBuf>, String> {
+pub fn verify_session_write_path(session_id: &str, path: &Path) -> Result<Option<PathBuf>, String> {
     let validator = WRITE_VALIDATORS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -417,7 +414,10 @@ mod tests {
 
     #[test]
     fn write_validator_falls_back_to_read_validator_when_absent() {
-        let session = format!("write-fallback-{}", NEXT_OWNER.fetch_add(1, Ordering::Relaxed));
+        let session = format!(
+            "write-fallback-{}",
+            NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
+        );
         let _read = register_session_path_validator(&session, |path| {
             if path.starts_with("/workspace") {
                 Ok(path.to_path_buf())
@@ -455,13 +455,12 @@ mod tests {
         // Reads still reach the read-only mount.
         assert!(verify_session_path(&session, Path::new("/workspace/ro/data.txt")).is_ok());
         // Writes to the read-only mount are denied...
-        let error = verify_session_write_path(&session, Path::new("/workspace/ro/data.txt"))
-            .unwrap_err();
+        let error =
+            verify_session_write_path(&session, Path::new("/workspace/ro/data.txt")).unwrap_err();
         assert!(error.contains("read-only"), "got: {error}");
         // ...and writes to the read/write mount succeed.
         assert_eq!(
-            verify_session_write_path(&session, Path::new("/workspace/rw/summary.xlsx"))
-                .unwrap(),
+            verify_session_write_path(&session, Path::new("/workspace/rw/summary.xlsx")).unwrap(),
             Some(PathBuf::from("/workspace/rw/summary.xlsx"))
         );
     }
@@ -469,13 +468,10 @@ mod tests {
     #[test]
     fn dropping_write_registration_restores_fallback_behavior() {
         let session = format!("write-drop-{}", NEXT_OWNER.fetch_add(1, Ordering::Relaxed));
-        let _read = register_session_path_validator(&session, |path| {
-            Ok(path.to_path_buf())
-        });
+        let _read = register_session_path_validator(&session, |path| Ok(path.to_path_buf()));
         {
-            let _write = register_session_write_path_validator(&session, |_| {
-                Err("denied".to_owned())
-            });
+            let _write =
+                register_session_write_path_validator(&session, |_| Err("denied".to_owned()));
             assert!(verify_session_write_path(&session, Path::new("/x")).is_err());
         }
         assert_eq!(

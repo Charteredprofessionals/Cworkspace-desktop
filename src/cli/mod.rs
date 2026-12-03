@@ -12,9 +12,9 @@ pub mod cowork_audit;
 #[path = "../prompts/cowork_persona.rs"]
 pub mod cowork_persona;
 pub mod cowork_projects;
-pub mod cowork_schedule;
 #[path = "../ipc/cowork_rpc.rs"]
 pub mod cowork_rpc;
+pub mod cowork_schedule;
 pub mod debug;
 pub mod dispatch;
 pub mod hibernate_wait;

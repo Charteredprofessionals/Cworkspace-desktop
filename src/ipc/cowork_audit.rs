@@ -181,7 +181,10 @@ pub fn record(
 
 fn append_entry(path: &Path, entry: &AuditEntry) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     // One `write_all` per entry: with `O_APPEND` each syscall is atomic,
     // but `writeln!` issues two (body, newline) and concurrent writers
     // could interleave them into a fused, silently-dropped line.
@@ -253,7 +256,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         set_store_dir(directory.path());
 
-        record(AuditEventKind::ProjectCreated, None, None, Some("p1"), Some("Reports"), None);
+        record(
+            AuditEventKind::ProjectCreated,
+            None,
+            None,
+            Some("p1"),
+            Some("Reports"),
+            None,
+        );
         record(
             AuditEventKind::PolicyAllow,
             Some("webfetch"),
@@ -279,7 +289,11 @@ mod tests {
 
         let by_project = query(Some("p1"), None, None, 100).unwrap();
         assert_eq!(by_project.len(), 2);
-        assert!(by_project.iter().all(|entry| entry.project_id.as_deref() == Some("p1")));
+        assert!(
+            by_project
+                .iter()
+                .all(|entry| entry.project_id.as_deref() == Some("p1"))
+        );
 
         let by_task = query(None, Some("t2"), None, 100).unwrap();
         assert_eq!(by_task.len(), 1);
@@ -353,6 +367,10 @@ mod tests {
             .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
             .map(|entry| entry.id)
             .collect();
-        assert_eq!(ids, vec!["audit-6", "audit-7", "audit-8", "audit-9"], "newest tail kept in order");
+        assert_eq!(
+            ids,
+            vec!["audit-6", "audit-7", "audit-8", "audit-9"],
+            "newest tail kept in order"
+        );
     }
 }

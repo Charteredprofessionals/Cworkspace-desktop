@@ -182,7 +182,9 @@ mod tests {
     #[test]
     fn schedule_add_list_roundtrip() {
         let mut store = temp_store("roundtrip");
-        let entry = store.add("proj-1", "Summarize weekly notes", None, 1_800_000_000).unwrap();
+        let entry = store
+            .add("proj-1", "Summarize weekly notes", None, 1_800_000_000)
+            .unwrap();
         assert_eq!(entry.status, ScheduleStatus::Pending);
         assert_eq!(entry.project_id, "proj-1");
 
@@ -213,7 +215,10 @@ mod tests {
         let mut store = temp_store("cancel");
         let entry = store.add("p", "goal", None, 10).unwrap();
         assert!(store.cancel(&entry.id).unwrap());
-        assert!(!store.cancel(&entry.id).unwrap(), "second cancel must be a no-op");
+        assert!(
+            !store.cancel(&entry.id).unwrap(),
+            "second cancel must be a no-op"
+        );
         let listed = store.list();
         assert_eq!(listed[0].status, ScheduleStatus::Cancelled);
     }
