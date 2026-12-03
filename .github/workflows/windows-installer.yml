@@ -6,6 +6,11 @@ on:
   # `push: tags: v*` trigger was removed (R-6): it raced the release
   # pipeline and could publish a partial installer for the same tag.
   # (Do not re-add a `v*` tag push trigger; release.yml owns tag events.)
+  # repository_dispatch lets automation trigger installer builds even while
+  # the workflow is not yet listed under the Actions workflow registry
+  # (fresh repositories only register it after propagation).
+  repository_dispatch:
+    types: [build-installers]
 
 permissions:
   contents: read
