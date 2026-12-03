@@ -2623,6 +2623,17 @@ pub async fn run_single_message_command(
             "Could not refresh model capabilities before headless run: {error}"
         ));
     }
+    // Model auto-fetch for the remaining providers: every runtime applies
+    // its own TTL + single-flight guard, so repeat calls are cheap; run in
+    // the background to keep `jcode run` startup instant.
+    let provider_for_prefetch = provider.clone();
+    tokio::spawn(async move {
+        if let Err(error) = provider_for_prefetch.prefetch_models().await {
+            crate::logging::warn(&format!(
+                "Could not refresh model catalogs in background: {error}"
+            ));
+        }
+    });
     let registry = crate::tool::Registry::new(provider.clone()).await;
     // Load MCP servers from ~/.jcode/mcp.json so headless `jcode run` has the
     // same `mcp__*` tools as interactive/server sessions. This is non-blocking:
@@ -2655,14 +2666,22 @@ pub async fn run_single_message_command(
 pub async fn run_cowork_task(
     goal: String,
     allowed_roots: Vec<PathBuf>,
+    model: Option<String>,
     task_id: String,
+    instructions: Option<String>,
+    resume_session: Option<String>,
     rpc: crate::cli::cowork_rpc::CoworkRpc,
 ) -> Result<String> {
     let roots = crate::cli::cowork_rpc::validate_workspace_roots(allowed_roots).await?;
     let working_dir = roots[0].clone();
 
     let choice = super::provider_init::ProviderChoice::Auto;
-    let provider = super::provider_init::init_provider_for_run(&choice, None, false).await?;
+    let provider = super::provider_init::init_provider_for_run(
+        &choice,
+        model.as_deref().filter(|model| !model.trim().is_empty()),
+        false,
+    )
+    .await?;
     if provider.model_capabilities_need_refresh()
         && let Err(error) = provider.prefetch_models().await
     {
@@ -2670,25 +2689,128 @@ pub async fn run_cowork_task(
             "Could not refresh model capabilities before Cowork task: {error}"
         ));
     }
+    // Model auto-fetch for every provider in the daemon: catalogs refresh in
+    // the background (TTL + single-flight guarded per runtime) so the model
+    // list the GUI reads is current without blocking task start.
+    let provider_for_prefetch = provider.clone();
+    tokio::spawn(async move {
+        if let Err(error) = provider_for_prefetch.prefetch_models().await {
+            crate::logging::warn(&format!(
+                "Could not refresh model catalogs for Cowork session: {error}"
+            ));
+        }
+    });
     let registry = crate::tool::Registry::new(provider.clone()).await;
+    // Register MCP servers from ~/.jcode/mcp.json so desktop tasks get the
+    // same `mcp__*` tools as interactive and headless sessions. Advertise
+    // cached schemas synchronously, connect on first call; a cold cache waits
+    // briefly for the first connection (same contract as `jcode run`).
+    if run_command_mcp_enabled() {
+        registry.register_mcp_tools(None, None, None).await;
+        wait_for_cold_cache_mcp_tools(&registry).await;
+    }
     let mut agent = crate::agent::Agent::new(provider, registry);
+    // Follow-up turns resume the task's persisted session, so the agent keeps
+    // the earlier conversation context instead of starting from scratch.
+    restore_agent_session_if_requested(&mut agent, resume_session.as_deref())?;
     agent.set_working_dir(&working_dir.display().to_string());
     let session_id = agent.session_id().to_owned();
-    let _registrations = rpc.register_agent_session(&session_id, roots).await?;
+    rpc.note_task_session(&task_id, &session_id).await;
+    let _registrations = rpc
+        .register_agent_session(
+            &session_id,
+            &task_id,
+            roots
+                .iter()
+                .map(|root| crate::cli::cowork_rpc::CoworkMount::read_write(root.clone()))
+                .collect(),
+        )
+        .await?;
     let base_prompt = crate::prompt::load_base_system_prompt(Some(&working_dir));
-    agent.set_system_prompt(&format!(
+    let mut system_prompt = format!(
         "{}\n\n{}",
         base_prompt,
         crate::cli::cowork_persona::COWORK_PERSONA
-    ));
+    );
+    if let Some(instructions) = instructions.as_deref().filter(|i| !i.trim().is_empty()) {
+        system_prompt = format!(
+            "{system_prompt}\n\n## Project instructions\n{}",
+            instructions.trim()
+        );
+    }
+    agent.set_system_prompt(&system_prompt);
 
     rpc.emit_event(crate::cli::cowork_rpc::CoworkEvent::AgentSpawned {
         agent_id: session_id,
-        task_id,
+        task_id: task_id.clone(),
     })?;
-    let result = agent.run_once_capture(&goal).await;
+    // Protocol v4: run the turn on the engine's streaming path and forward
+    // assistant text as CoworkEvent::TaskDelta, so the GUI feed types out
+    // live instead of waiting for TaskCompleted. The forwarder accumulates
+    // the same text run_once_capture would have returned, and that becomes
+    // the task's final summary.
+    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let forward_rpc = rpc.clone();
+    let forwarder = tokio::spawn(forward_task_deltas(event_rx, forward_rpc, task_id.clone()));
+    let result = agent
+        .run_once_streaming_mpsc(&goal, Vec::new(), None, event_tx)
+        .await;
+    let summary = forwarder.await.unwrap_or_default();
     agent.mark_closed();
-    result
+    result.map(|()| summary)
+}
+
+/// Consume the engine's streaming events for one task turn, re-emitting
+/// assistant text as `CoworkEvent::TaskDelta` and returning the accumulated
+/// final text (what `run_once_capture` would have returned as the summary).
+///
+/// Replace semantics from the engine are folded into full-replacement
+/// deltas: `TextReplace` swaps the accumulated text wholesale, and
+/// `TextSuffixReplace` corrects a trailing `old_text` match before the
+/// replacement is appended. Both are sent to clients with `replace: true`,
+/// which keeps the append-only GUI model correct.
+pub(crate) async fn forward_task_deltas(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::protocol::ServerEvent>,
+    rpc: crate::cli::cowork_rpc::CoworkRpc,
+    task_id: String,
+) -> String {
+    use crate::protocol::ServerEvent;
+
+    let mut accumulated = String::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            ServerEvent::TextDelta { text } => {
+                accumulated.push_str(&text);
+                let _ = rpc.emit_event(crate::cli::cowork_rpc::CoworkEvent::TaskDelta {
+                    task_id: task_id.clone(),
+                    text,
+                    replace: false,
+                });
+            }
+            ServerEvent::TextReplace { text } => {
+                accumulated = text.clone();
+                let _ = rpc.emit_event(crate::cli::cowork_rpc::CoworkEvent::TaskDelta {
+                    task_id: task_id.clone(),
+                    text,
+                    replace: true,
+                });
+            }
+            ServerEvent::TextSuffixReplace { old_text, new_text } => {
+                if accumulated.ends_with(&old_text) {
+                    let keep = accumulated.len() - old_text.len();
+                    accumulated.truncate(keep);
+                }
+                accumulated.push_str(&new_text);
+                let _ = rpc.emit_event(crate::cli::cowork_rpc::CoworkEvent::TaskDelta {
+                    task_id: task_id.clone(),
+                    text: accumulated.clone(),
+                    replace: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    accumulated
 }
 
 /// Provider id for `jcode run --json`/`--ndjson` output.

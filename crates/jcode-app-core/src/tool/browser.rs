@@ -968,6 +968,12 @@ async fn run_bridge_cli(
     use_session: bool,
     ctx: &ToolContext,
 ) -> Result<std::result::Result<String, String>> {
+    // Exactly one platform block below runs; it assigns all three before use.
+    let stdout: String;
+    let stderr: String;
+    let status: Option<std::process::ExitStatus>;
+    #[cfg(windows)]
+    let job_guard = super::win_job::WinJobGuard::new()?;
     #[cfg(not(windows))]
     {
         let mut command = tokio::process::Command::new(bin);
@@ -1009,34 +1015,34 @@ async fn run_bridge_cli(
             stderr
         };
 
-        let (stdout, stderr, status) = tokio::join!(stdout_fut, stderr_fut, child.wait());
+        let (out_bytes, err_bytes, waited) = tokio::join!(stdout_fut, stderr_fut, child.wait());
 
-        let status = status
+        let exit = waited
             .with_context(|| format!("Failed to wait for browser bridge action '{}'.", action))?;
-        let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
+        stdout = String::from_utf8_lossy(&out_bytes).trim().to_string();
+        stderr = String::from_utf8_lossy(&err_bytes).trim().to_string();
+        status = Some(exit);
     }
     #[cfg(windows)]
     {
         let _ = (use_session, ctx);
 
-        let mut command = std::process::Command::new(bin);
+        let mut command = tokio::process::Command::new(bin);
         command.arg(action).arg(params_json);
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::piped());
         command.stderr(std::process::Stdio::piped());
         crate::browser::apply_bridge_browser_env(&mut command, browser);
 
-        let job_guard = super::win_job::WinJobGuard::new()?;
-        let child = command
+        let mut child = command
             .spawn()
             .with_context(|| format!("Failed to run browser bridge action '{}'.", action))?;
-        if let Err(error) = job_guard.assign_process(&child) {
-            let _ = child.kill();
-            return Err(error.into());
+        if let Some(pid) = child.id() {
+            if let Err(error) = job_guard.assign_process(pid) {
+                let _ = child.start_kill();
+                return Err(error.into());
+            }
         }
-
-        // Convert std::process::Child to tokio::process::Child for async I/O
-        let child = tokio::process::Child::from_std(child)?;
 
         let stdout_handle = child.stdout.take();
         let stderr_handle = child.stderr.take();
@@ -1058,43 +1064,19 @@ async fn run_bridge_cli(
             stderr
         };
 
-        let (stdout, stderr, status) = tokio::join!(stdout_fut, stderr_fut, child.wait());
+        let (out_bytes, err_bytes, waited) = tokio::join!(stdout_fut, stderr_fut, child.wait());
 
-        let status = status
+        let exit = waited
             .with_context(|| format!("Failed to wait for browser bridge action '{}'.", action))?;
-        let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
+        stdout = String::from_utf8_lossy(&out_bytes).trim().to_string();
+        stderr = String::from_utf8_lossy(&err_bytes).trim().to_string();
+        status = Some(exit);
     }
-
-    let stdout_handle = child.stdout.take();
-    let stderr_handle = child.stderr.take();
-
-    let stdout_fut = async {
-        let mut stdout = Vec::new();
-        if let Some(mut handle) = stdout_handle {
-            use tokio::io::AsyncReadExt;
-            handle.read_to_end(&mut stdout).await.unwrap_or_default();
-        }
-        stdout
-    };
-    let stderr_fut = async {
-        let mut stderr = Vec::new();
-        if let Some(mut handle) = stderr_handle {
-            use tokio::io::AsyncReadExt;
-            handle.read_to_end(&mut stderr).await.unwrap_or_default();
-        }
-        stderr
-    };
-
-    let (stdout, stderr, status) = tokio::join!(stdout_fut, stderr_fut, child.wait());
-
-    let status = status
-        .with_context(|| format!("Failed to wait for browser bridge action '{}'.", action))?;
-    let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
 
     #[cfg(windows)]
     let _job_guard = job_guard;
 
+    let status = status.expect("browser bridge status must be set by the platform block");
     if !status.success() {
         let details = if stderr.is_empty() {
             stdout

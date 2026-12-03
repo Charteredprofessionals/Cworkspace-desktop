@@ -3739,6 +3739,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "open",
+ "rand 0.9.3",
  "ratatui",
  "reqwest 0.12.28",
  "rustls",
@@ -4182,6 +4183,7 @@ name = "jcode-pdf"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "lopdf",
  "pdf-extract",
 ]
 

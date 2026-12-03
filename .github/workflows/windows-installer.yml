@@ -2,15 +2,22 @@ name: Windows Installer
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
+  # Dispatch manually after a release tag is published. The former
+  # `push: tags: v*` trigger was removed (R-6): it raced the release
+  # pipeline and could publish a partial installer for the same tag.
+  # (Do not re-add a `v*` tag push trigger; release.yml owns tag events.)
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # .cargo/config.toml sets a POSIX rustc wrapper that cannot execute on
+  # Windows; the config prescribes clearing it here (Windows runner image
+  # ships VS 2022 MSVC + Windows SDK, so no choco build-tools install is
+  # needed either — the pinned community package was removed upstream and
+  # failed every run).
+  CARGO_BUILD_RUSTC_WRAPPER: ""
 
 jobs:
   build:
@@ -47,16 +54,33 @@ jobs:
           cache: 'npm'
           cache-dependency-path: gui/package-lock.json
 
-      - name: Install system dependencies
-        run: |
-          choco install -y microsoft-visual-cpp-build-tools --version 14.40.33810 --package-parameters "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows10SDK.19041"
-        shell: pwsh
-
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version ^2.5
+        # Idempotent: the cargo cache includes ~/.cargo/bin, so after any
+        # successful run `cargo install` would abort with "binary
+        # cargo-tauri.exe already exists in destination" (run 11). Install
+        # only when the binary is absent — also saves the ~10 min compile
+        # on warm runs.
+        run: |
+          if (Test-Path "$env:USERPROFILE\.cargo\bin\cargo-tauri.exe") {
+            Write-Host "tauri-cli already cached: $(cargo tauri --version)"
+          } else {
+            cargo install tauri-cli --version ^2.5
+          }
 
       - name: Build main binary (release-lto)
         run: cargo build --profile release-lto
+        working-directory: .
+
+      - name: Stage daemon sidecar for bundling
+        # The GUI auto-starts the daemon from its own install directory
+        # (externalBin "binaries/jcode" in tauri.conf.json). Tauri v2 expects
+        # the sidecar named with the target triple; it is installed as plain
+        # jcode.exe next to jcode-cowork-gui.exe. Without this step the
+        # installer ships no daemon and the GUI falls back to whatever
+        # (usually stale or absent) jcode.exe is on PATH.
+        run: |
+          New-Item -ItemType Directory -Force gui/src-tauri/binaries | Out-Null
+          Copy-Item target/release-lto/jcode.exe gui/src-tauri/binaries/jcode-x86_64-pc-windows-msvc.exe -Force
         working-directory: .
 
       - name: Install GUI dependencies
@@ -74,21 +98,27 @@ jobs:
           RUSTFLAGS: -C target-cpu=x86-64-v3
 
       - name: Find installer artifacts
-        id: artifacts
         run: |
-          $installers = Get-ChildItem gui/src-tauri/target/x86_64-pc-windows-msvc/release/bundle -Filter "*.msi","*.exe" -Recurse -ErrorAction SilentlyContinue
+          $installers = Get-ChildItem gui/src-tauri/target/x86_64-pc-windows-msvc/release/bundle -Recurse -Include *.msi,*.exe -ErrorAction SilentlyContinue
           if (-not $installers) {
             Write-Error "No installer artifacts found"
             exit 1
           }
-          $paths = $installers | ForEach-Object { $_.FullName }
-          echo "paths=$($paths -join ';')" >> $env:GITHUB_OUTPUT
+          $installers | ForEach-Object { Write-Host "installer: $($_.FullName)" }
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-installers
-          path: ${{ steps.artifacts.outputs.paths }}
+          # upload-artifact@v4 does NOT split a single-line path on ';': an
+          # "a;b" list is treated as one literal pattern and matches nothing
+          # (run 10 warned "No files were found" and uploaded nothing).
+          # Multi-line globs are the supported form; fail loudly instead of
+          # silently skipping the upload.
+          path: |
+            gui/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            gui/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload main binary
@@ -122,6 +152,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            installers/*
+            installers/**/*
             bin/jcode.exe
           generate_release_notes: true

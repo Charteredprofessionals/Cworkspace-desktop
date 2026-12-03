@@ -12,9 +12,12 @@ pub use path_jail::PathJail;
 pub use path_policy::{
     ArtifactCreated, PathValidator, SessionApprovalRegistration,
     SessionArtifactCreatedRegistration, SessionPathValidatorRegistration,
-    notify_session_artifact_created, register_session_approval_requester,
-    register_session_artifact_created_notifier, register_session_path_validator,
-    request_session_approval, verify_session_path,
+    SessionToolInvokedRegistration, SessionWritePathValidatorRegistration, ToolInvoked,
+    notify_session_artifact_created, notify_session_tool_invoked,
+    register_session_approval_requester, register_session_artifact_created_notifier,
+    register_session_path_validator, register_session_tool_invoked_notifier,
+    register_session_write_path_validator, request_session_approval, verify_session_path,
+    verify_session_write_path,
 };
 
 #[cfg(windows)]
@@ -85,6 +88,14 @@ mod win_job {
             unsafe { CloseHandle(self.handle) };
         }
     }
+
+    // SAFETY: HANDLE is an opaque kernel handle. Win32 job-object APIs
+    // (AssignProcessToJobObject, SetInformationJobObject, CloseHandle) are not
+    // thread-affine, the raw pointer is never dereferenced in Rust, and the
+    // guard keeps unique ownership (Drop runs wherever the owning future
+    // ends). Without this, tool futures that hold the guard across await
+    // points are not Send and cannot be spawned.
+    unsafe impl Send for WinJobGuard {}
 }
 
 #[cfg(not(windows))]
@@ -374,6 +385,24 @@ impl ToolContext {
         }
     }
 
+    /// Validate a path for a structured write (patch, edit, office document
+    /// creation). When the session registers a write validator (read-only and
+    /// read/write mounts mixed), only the writable subset accepts the path;
+    /// sessions without one fall back to the shared read validator.
+    pub fn verify_write_path(&self, path: &Path) -> anyhow::Result<PathBuf> {
+        let resolved = self.resolve_path_without_validation(path);
+        match verify_session_write_path(&self.session_id, &resolved).map_err(anyhow::Error::msg)? {
+            Some(verified) => Ok(verified),
+            None if self.require_validator => {
+                anyhow::bail!("SECURITY_VIOLATION: no path validator registered for session")
+            }
+            None if std::env::var("JCODE_COWORK_MODE").is_ok_and(|value| value == "1") => {
+                anyhow::bail!("SECURITY_VIOLATION: Cowork session has no mounted workspace roots")
+            }
+            None => Ok(resolved),
+        }
+    }
+
     pub async fn request_approval(
         &self,
         tool_name: impl Into<String>,
@@ -496,7 +525,7 @@ mod tests {
         assert_ne!(first.tool_call_id, second.tool_call_id);
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(first.message_id, second.message_id);
-}
+    }
 
     #[test]
     fn ensure_intent_adds_property_and_required() {
