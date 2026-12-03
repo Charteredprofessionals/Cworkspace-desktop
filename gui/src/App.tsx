@@ -683,7 +683,11 @@ function App() {
   // Streaming narrative (protocol v4): TaskDelta chunks arrive per token, so
   // they are batched into a ~120 ms flush — the feed types out live without
   // a React update for every single token. Chunks merge into the tab's last
-  // narrative entry; a `replace` chunk starts a fresh one with the new text.
+  // narrative entry; a `replace` chunk starts a fresh one with the new
+  // text. Chunks only merge into cards the delta path itself created
+  // (`delta-` keys) — replay/fork-seeded history cards must not absorb
+  // the live stream, or the first chunks after a reattach fuse onto the
+  // last transcript answer.
   const deltaBuffers = useRef<Map<string, { text: string; replace: boolean; timer: number | null }>>(new Map());
   const flushDelta = (tabId: string) => {
     const buffered = deltaBuffers.current.get(tabId);
@@ -695,7 +699,7 @@ function App() {
     setTabs((current) => current.map((tab) => {
       if (tab.id !== tabId) return tab;
       const last = tab.feed[tab.feed.length - 1];
-      if (!replace && last && last.event === "TaskDelta") {
+      if (!replace && last && last.event === "TaskDelta" && last.key.startsWith("delta-")) {
         const merged: FeedEntry = {
           ...last,
           data: { ...last.data, text: `${String(last.data.text ?? "")}${chunk}` },

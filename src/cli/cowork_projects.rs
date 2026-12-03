@@ -76,7 +76,9 @@ pub struct MountObservation {
 /// is the (dev, ino) pair captured at mount time; legacy stores and
 /// non-Unix platforms have `None` and only get available/disconnected.
 pub fn observe_mount(recorded: &Path, identity: Option<MountIdentity>) -> MountObservation {
-    if std::fs::metadata(recorded).is_ok() {
+    // Require a directory: a file created at the recorded path must not
+    // mask a folder that moved or disappeared.
+    if std::fs::metadata(recorded).map(|meta| meta.is_dir()).unwrap_or(false) {
         return MountObservation {
             health: MountHealth::Available,
             current_path: None,

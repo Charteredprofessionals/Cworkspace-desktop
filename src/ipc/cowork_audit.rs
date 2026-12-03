@@ -132,6 +132,13 @@ fn now_id() -> String {
     )
 }
 
+/// Serializes appends and rotation across all writer tasks: `record` runs
+/// from many concurrent task futures, and without this guard two entries
+/// can interleave their `write` syscalls into one malformed line that
+/// `query` silently drops, and rotation can delete an entry appended
+/// between its read and its rename.
+static LEDGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Append one entry, rotating the file first if it has grown past the cap.
 /// Every failure is logged and swallowed: auditing must never become the
 /// reason a decision fails.
@@ -160,6 +167,9 @@ pub fn record(
             return;
         }
     };
+    let _guard = LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Err(error) = append_entry(&path, &entry) {
         tracing::warn!("could not append audit entry: {error}");
         return;
@@ -172,12 +182,17 @@ pub fn record(
 fn append_entry(path: &Path, entry: &AuditEntry) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", serde_json::to_string(entry).unwrap_or_default())
+    // One `write_all` per entry: with `O_APPEND` each syscall is atomic,
+    // but `writeln!` issues two (body, newline) and concurrent writers
+    // could interleave them into a fused, silently-dropped line.
+    let mut line = serde_json::to_string(entry).unwrap_or_default();
+    line.push('\n');
+    file.write_all(line.as_bytes())
 }
 
 /// Rewrite the ledger keeping only its newest `keep` entries once it
-/// exceeds `max_bytes` (single-writer daemon, so read-truncate-write is
-/// safe without a lock file).
+/// exceeds `max_bytes`. Callers must hold `LEDGER_LOCK`: the
+/// read-truncate-write is only safe when no append can interleave.
 pub(crate) fn rotate_if_needed(path: &Path, max_bytes: u64, keep: usize) -> std::io::Result<()> {
     let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
     if size <= max_bytes {

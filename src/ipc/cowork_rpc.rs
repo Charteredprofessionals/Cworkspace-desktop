@@ -848,12 +848,19 @@ where
     let (start, started) = oneshot::channel();
     let rpc = self.clone();
     let run_task_id = task_id.clone();
+    // Follow-ups reuse the task id, so carry the previously recorded title
+    // forward — rebuilding the context with `title: None` would wipe the
+    // user's rename (and a fork's "Fork: …" title) on the first follow-up.
+    let carried_title = self
+        .task_context(&task_id)
+        .await
+        .and_then(|context| context.title);
     let context = TaskContext {
         mounts: launch.mounts.clone(),
         project_id: launch.project_id.clone(),
         model: launch.model.clone(),
         goal: launch.goal.clone(),
-        title: None,
+        title: carried_title,
     };
     let work = run(
         launch.goal,
@@ -2540,14 +2547,38 @@ async fn dispatch_request(request: RpcRequest, rpc: &CoworkRpc) -> Option<Value>
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(200) as usize;
-            crate::cli::cowork_audit::query(
-                request.params.get("project_id").and_then(Value::as_str),
-                request.params.get("task_id").and_then(Value::as_str),
-                request.params.get("kind").and_then(Value::as_str),
-                limit,
-            )
-            .map(|entries| json!({ "entries": entries }))
-            .map_err(|error| (-32000, error.to_string()))
+            let project_id = request
+                .params
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let task_id = request
+                .params
+                .get("task_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let kind = request
+                .params
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            // The query reads and parses up to the full (rotating) ledger;
+            // keep that off the async worker threads like every other
+            // file-heavy handler.
+            match tokio::task::spawn_blocking(move || {
+                crate::cli::cowork_audit::query(
+                    project_id.as_deref(),
+                    task_id.as_deref(),
+                    kind.as_deref(),
+                    limit,
+                )
+            })
+            .await
+            {
+                Ok(Ok(entries)) => Ok(json!({ "entries": entries })),
+                Ok(Err(error)) => Err((-32000, error.to_string())),
+                Err(error) => Err((-32000, format!("audit query task failed: {error}"))),
+            }
         }
         "mount_folder" => {
             let session_id = request.params.get("session_id").and_then(Value::as_str);
